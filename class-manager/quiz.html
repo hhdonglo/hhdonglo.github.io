@@ -171,10 +171,23 @@ var SCRIPT_URL=window.CM.scriptUrl; // the class server's address
 var RQ=(/[?&]r=([^&]+)/.exec(location.search)||[0,""])[1],RC=(/[?&]c=([^&]+)/.exec(location.search)||[0,""])[1];
 RQ=RQ?decodeURIComponent(RQ):"";RC=RC?decodeURIComponent(RC):"";
 var VIA=!!(RQ&&RC&&/^https:\/\//.test(RQ));
+// This phone's own secret for the relay (made once, kept on this phone). The relay keeps it with the first join and gives this student's score only to a request that carries it.
+var TOK=(function(){var k="cm-tok:"+RC,t="";try{t=localStorage.getItem(k)||""}catch(e){}
+ if(!/^[A-Za-z0-9]{16,64}$/.test(t)){var a=new Uint8Array(18);try{crypto.getRandomValues(a)}catch(e){for(var i=0;i<18;i++)a[i]=Math.floor(Math.random()*256)}t="";for(var j=0;j<18;j++)t+=("0"+a[j].toString(16)).slice(-2);try{localStorage.setItem(k,t)}catch(e){}}
+ return t})();
 function postTo(b,opt){ // the class server, or the relay when this page came from its QR code
  if(!VIA)return fetch(SCRIPT_URL,Object.assign({method:"POST",body:b},opt||{}));
- var o={};b.forEach(function(v,k){o[k]=v});
- return fetch(RQ.replace(/\/$/,"")+"/v1/quiz/call",{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify({course:RC,params:o})});
+ var o={};b.forEach(function(v,k){o[k]=v});o.tok=TOK;
+ return relayCall(o);
+}
+// One call to the relay. The relay answers 429 when it is busy: wait a jittered, growing time (so a whole class does not retry together) and send again, up to four more times.
+function relayCall(o,n){
+ n=n||0;
+ return fetch(RQ.replace(/\/$/,"")+"/v1/quiz/call",{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify({course:RC,params:o})}).then(function(r){
+  if(r.status!==429||n>=4)return r;
+  var wait=Math.min(8000,1500*Math.pow(2,n))*(0.5+Math.random());
+  return new Promise(function(ok){setTimeout(ok,wait)}).then(function(){return relayCall(o,n+1)});
+ });
 }
 var LEADERBOARD_CSV=window.CM.leaderboardCsv||""; // optional: a published Google Sheet CSV of the ranking
 var SECONDS=60;
@@ -487,10 +500,10 @@ function finish(){
 }
 function jsonp(params,cb){
  if(/^action=status&/.test(params)){var inner=cb;cb=function(d){LecturerMessage.apply(d);setType(d);inner(d)}} // every status answer carries the lecturer's message: show it, or remove it when cleared, on whatever screen this phone is on
- if(VIA&&/^action=(status|questions)&/.test(params)){ // the relay holds the quiz's status and questions
-  var q=new URLSearchParams(params),o={};q.forEach(function(v,k){o[k]=v});
+ if(VIA&&(/^action=(status|questions)&/.test(params)||(st.paced&&/^action=result&/.test(params)))){ // the relay holds the quiz's status and questions, and each student's own score after a paced quiz
+  var q=new URLSearchParams(params),o={};q.forEach(function(v,k){o[k]=v});o.tok=TOK;
   var done=false,t=setTimeout(function(){if(!done){done=true;cb(null)}},15000);
-  fetch(RQ.replace(/\/$/,"")+"/v1/quiz/call",{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify({course:RC,params:o})}).then(function(r){return r.json()}).then(function(j){if(!done){done=true;clearTimeout(t);cb(j)}},function(){if(!done){done=true;clearTimeout(t);cb(null)}});
+  relayCall(o).then(function(r){return r.json()}).then(function(j){if(!done){done=true;clearTimeout(t);cb(j)}},function(){if(!done){done=true;clearTimeout(t);cb(null)}});
   return}
  CM.call(params,cb)} // every request by POST: see CM.call in config.js
 function deliver(){
@@ -515,7 +528,7 @@ function poll(n){
   if(d&&d.receipt===false&&(d.outcome==="ok"||d.outcome==="duplicate")){$("t-end").textContent="Thank you, "+st.name;$("end-msg").textContent="Your answers are recorded. Your score is shown only on the phone that sent them.";return}
   if(d&&d.onList===false)st.offList=true;
   if(d&&!st.paced&&d.outcome&&d.outcome!=="ok"&&d.outcome!=="duplicate"){problem("The class server could not record your answers ("+d.outcome+"). Tell your lecturer.");return}
-  if(st.paced&&n>=4){var note=ACKS.endNote();if(note){$("t-end").textContent="Thank you, "+st.name;$("end-msg").textContent=note;return} // the relay cannot give a phone its score; the answers it confirmed are said plainly
+  if(st.paced&&n>=4){var note=ACKS.endNote();if(note){$("t-end").textContent="Thank you, "+st.name;$("end-msg").textContent=note;if(VIA&&n<200)setTimeout(function(){poll(n+1)},6000);return} // through the relay the score arrives a few seconds after the quiz ends, once CM has sent it: keep asking. The relay cannot give a phone its score; the answers it confirmed are said plainly
    $("t-end").textContent="The quiz has ended";$("end-msg").textContent="No answers from you were recorded for this quiz. If that is wrong, tell your lecturer.";return}
   if(n<14){setTimeout(function(){poll(n+1)},3000);return}
   problem("I could not confirm that your answers reached the class server. Press Send again; only your first attempt counts, so sending twice does no harm.");
@@ -537,7 +550,7 @@ function showMine(d){
  $("mine-score").textContent=d.diagnostic?"You answered "+d.score+" of "+d.total+" questions correctly. This diagnostic quiz checks understanding and is not a mark.":"You scored "+d.score+" out of "+d.total;
  var l=$("mine-list");l.innerHTML="";
  d.flags.forEach(function(f,i){var li=document.createElement("span");li.textContent="Q"+(i+1)+(f?" \u2713":" \u2717");li.setAttribute("aria-label","Question "+(i+1)+(f?" correct":" not correct"));l.appendChild(li)});
- checkRanking();startLive();
+ if(!VIA)checkRanking();startLive(); // the full ranking is shown on the projector; a phone using the relay shows only its own score
 }
 function checkRanking(){
  $("board").hidden=false;
@@ -556,7 +569,7 @@ function drawBoard(rows,final){
  tb.innerHTML=html+"</tbody></table>";
  note.textContent="";
 }
-function startLive(){clearInterval(st.live);st.live=setInterval(checkRanking,15000)}
+function startLive(){clearInterval(st.live);if(VIA)return;st.live=setInterval(checkRanking,15000)}
 $("retry").addEventListener("click",deliver);
 function parseCSV(t){
  var r=[],row=[],c="",q=false;
