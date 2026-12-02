@@ -529,7 +529,9 @@ function poll(n){
   if(d&&d.onList===false)st.offList=true;
   if(d&&!st.paced&&d.outcome&&d.outcome!=="ok"&&d.outcome!=="duplicate"){problem("The class server could not record your answers ("+d.outcome+"). Tell your lecturer.");return}
   if(st.paced&&n>=4){var note=ACKS.endNote();if(note){$("t-end").textContent="Thank you, "+st.name;$("end-msg").textContent=note;if(VIA&&n<200)setTimeout(function(){poll(n+1)},6000);return} // through the relay the score arrives a few seconds after the quiz ends, once CM has sent it: keep asking. The relay cannot give a phone its score; the answers it confirmed are said plainly
-   $("t-end").textContent="The quiz has ended";$("end-msg").textContent="No answers from you were recorded for this quiz. If that is wrong, tell your lecturer.";return}
+   var bad=ACKS.refused(),waiting=ACKS.pending().length; // say what really happened to the answers this phone sent
+   $("t-end").textContent="The quiz has ended";
+   $("end-msg").textContent=bad.length?"The class server did not accept your answers: "+bad.map(function(x){return "question "+x.q+" ("+x.why+")"}).join(", ")+". Tell your lecturer.":waiting?"Your answers could not be sent from this phone. Tell your lecturer.":"No answer was chosen on this phone, so none was recorded. If that is wrong, tell your lecturer.";if(VIA&&n<200)setTimeout(function(){poll(n+1)},6000);return} // through the relay keep asking: this phone may have been reloaded (its confirmations are lost) and the score arrives after CM has sent it
   if(n<14){setTimeout(function(){poll(n+1)},3000);return}
   problem("I could not confirm that your answers reached the class server. Press Send again; only your first attempt counts, so sending twice does no harm.");
  });
